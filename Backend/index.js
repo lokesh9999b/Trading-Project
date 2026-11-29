@@ -5,6 +5,7 @@ const { MongoClient } = require('mongodb');
 const http = require('http');
 
 const FINNHUB_KEY = process.env.FINNHUB_KEY;
+let flushTimer = null;
 
 // --- 1. Infrastructure Setup ---
 const kafka = new Kafka({
@@ -99,6 +100,8 @@ async function start() {
 
         const db = mongoClient.db('trading_db');
         const tradesCollection = db.collection('trades');
+        // History queries filter and sort on `timestamp`, so index it.
+        await tradesCollection.createIndex({ timestamp: 1 });
         console.log("✅ All systems connected");
 
         // --- Redis Subscription for Broadcasting ---
@@ -111,19 +114,41 @@ async function start() {
         await consumer.subscribe({ topic: 'market-updates', fromBeginning: true });
         let tradeBuffer = [];
         const BATCH_SIZE = 200;
+        const FLUSH_INTERVAL_MS = 2000;
+        const MAX_BUFFER = 10000; // safety cap if MongoDB is unavailable
+
+        // Writes the buffered trades in one batch. Called when the buffer is full
+        // and on a timer, so a quiet feed never leaves trades unsaved.
+        const flushBuffer = async () => {
+            if (tradeBuffer.length === 0) return;
+            const batch = tradeBuffer;
+            tradeBuffer = [];
+            try {
+                await tradesCollection.insertMany(batch);
+            } catch (dbErr) {
+                console.error('❌ DB Save Error:', dbErr.message);
+                // Keep the batch so the next flush retries it.
+                tradeBuffer = batch.concat(tradeBuffer).slice(-MAX_BUFFER);
+            }
+        };
+        clearInterval(flushTimer); // start() can run again after a reconnect
+        flushTimer = setInterval(flushBuffer, FLUSH_INTERVAL_MS);
 
         consumer.run({
             eachMessage: async ({ message }) => {
                 try {
                     const trade = JSON.parse(message.value.toString());
-                    tradeBuffer.push({ ...trade, timestamp: new Date() });
+                    tradeBuffer.push({
+                        ...trade,
+                        timestamp: new Date(trade.time), // when the trade happened
+                        ingestedAt: new Date()           // when we stored it
+                    });
 
                     if (tradeBuffer.length >= BATCH_SIZE) {
-                        await tradesCollection.insertMany(tradeBuffer);
-                        tradeBuffer = [];
+                        await flushBuffer();
                     }
-                } catch (dbErr) {
-                    console.error('❌ DB Save Error:', dbErr.message);
+                } catch (parseErr) {
+                    console.error('❌ Bad message:', parseErr.message);
                 }
             }
         });
