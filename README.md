@@ -31,30 +31,24 @@ A real-time cryptocurrency monitoring dashboard that streams Bitcoin trade data 
 This diagram shows the two paths a trade takes after the backend receives it: Kafka to durable historical storage, and Redis to connected dashboard clients.
 
 ```mermaid
-flowchart LR
-    F[Finnhub market-data WebSocket]
-    B[Node.js backend]
-    K[(Kafka topic<br/>market-updates)]
-    C[Kafka consumer]
-    M[(MongoDB<br/>trading_db.trades)]
-    R[(Redis)]
-    S[Redis subscriber]
-    W[Backend WebSocket server]
-    U[Angular dashboard]
-    H[Historical-data HTTP API]
+flowchart TB
+    F[Finnhub Market-Data WebSocket]
+    B[Node.js Backend]
 
-    F -->|trade event| B
-    B -->|produce event| K
-    K -->|consume and batch| C
-    C -->|insert trades| M
-    B -->|publish market-updates| R
-    B -->|cache latest BTC trade| R
-    R -->|Pub/Sub message| S
-    S -->|broadcast update| W
-    W -->|live trade JSON| U
-    U -->|request date range| H
-    H -->|query trades| M
-    M -->|historical records| H
+    F -->|Trade event| B
+
+    B -->|Produce event| K[(Kafka Topic<br/>market-updates)]
+    K -->|Consume and batch| C[Kafka Consumer]
+    C -->|Insert trades| M[(MongoDB<br/>trading_db.trades)]
+
+    B -->|Publish update| R[(Redis<br/>Pub/Sub and Cache)]
+    R -->|Market update| S[Redis Subscriber]
+    S -->|Forward update| W[Backend WebSocket Server]
+    W -->|Live trade JSON| U[Angular Dashboard]
+
+    U -->|Request date range| H[Historical-Data HTTP API]
+    H -->|Query trades| M
+    M -->|Historical records| H
     H -->|JSON response| U
 ```
 
