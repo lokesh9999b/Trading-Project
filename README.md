@@ -1,55 +1,121 @@
 # Crypto Trading Dashboard
 
-A real-time cryptocurrency monitoring dashboard built to demonstrate a high-performance market data pipeline. The project streams live Bitcoin trade data from Finnhub, publishes updates through Apache Kafka, caches the latest market state in Redis, persists trade history in MongoDB, and sends live updates to an Angular dashboard over WebSockets.
+A real-time cryptocurrency monitoring dashboard that streams Bitcoin trade data from Finnhub to an Angular UI. The backend routes trade events through Kafka, uses Redis for low-latency Pub/Sub and latest-trade caching, and stores historical trades in MongoDB.
 
 ## Features
 
-- Live BTC/USDT trade updates from Finnhub
-- Real-time WebSocket streaming to the Angular frontend
-- Kafka-based data processing for trade events
-- Redis Pub/Sub for low-latency broadcasting and latest-price caching
-- MongoDB trade-history persistence
-- Historical-price API for chart data
-- Docker Compose setup for the complete application stack
-- Lightweight Charts visualization
+- Live `BINANCE:BTCUSDT` trade updates from Finnhub
+- WebSocket updates to connected dashboard clients
+- Kafka event stream for trade processing
+- Redis Pub/Sub and latest-trade cache
+- MongoDB persistence and historical-trade API
+- Angular dashboard with Lightweight Charts
+- Docker Compose configuration for the application and supporting services
 
 ## Technology Stack
 
-| Layer | Technology |
+| Area | Technology |
 |---|---|
 | Frontend | Angular 21, TypeScript, SCSS, Lightweight Charts |
-| Backend | Node.js, WebSocket, HTTP API |
-| Streaming | Apache Kafka |
-| Cache / Pub/Sub | Redis |
-| Database | MongoDB |
-| External Market Data | Finnhub WebSocket API |
+| Backend | Node.js, HTTP, WebSocket |
+| Event streaming | Apache Kafka (KafkaJS) |
+| Cache and Pub/Sub | Redis |
+| Historical storage | MongoDB |
+| Market data | Finnhub WebSocket API |
 | Deployment | Docker and Docker Compose |
 
-## Architecture
+## System Design
 
-```text
-Finnhub WebSocket
-       |
-       v
-Node.js Backend ----> Apache Kafka ----> MongoDB
-       |                                      |
-       |                                      |
-       +----> Redis Pub/Sub ----> WebSocket +--> Angular Dashboard
-                                  latest price
+### High-level architecture
+
+This diagram shows the two paths a trade takes after the backend receives it: Kafka to durable historical storage, and Redis to connected dashboard clients.
+
+```mermaid
+flowchart LR
+    F[Finnhub market-data WebSocket]
+    B[Node.js backend]
+    K[(Kafka topic<br/>market-updates)]
+    C[Kafka consumer]
+    M[(MongoDB<br/>trading_db.trades)]
+    R[(Redis)]
+    S[Redis subscriber]
+    W[Backend WebSocket server]
+    U[Angular dashboard]
+    H[Historical-data HTTP API]
+
+    F -->|trade event| B
+    B -->|produce event| K
+    K -->|consume and batch| C
+    C -->|insert trades| M
+    B -->|publish market-updates| R
+    B -->|cache latest BTC trade| R
+    R -->|Pub/Sub message| S
+    S -->|broadcast update| W
+    W -->|live trade JSON| U
+    U -->|request date range| H
+    H -->|query trades| M
+    M -->|historical records| H
+    H -->|JSON response| U
 ```
 
-1. The backend subscribes to `BINANCE:BTCUSDT` through Finnhub.
-2. Incoming trades are published to the Kafka topic `market-updates`.
-3. The Kafka consumer batches trades and stores them in MongoDB.
-4. Redis publishes each update and caches the latest trade.
-5. The backend broadcasts updates to connected Angular clients.
+### Live-trade lifecycle
+
+1. The backend opens a Finnhub WebSocket connection and subscribes to `BINANCE:BTCUSDT`.
+2. For each trade, it maps Finnhub's price, symbol, volume, and timestamp fields into a trade event.
+3. The backend sends the event to Kafka's `market-updates` topic and publishes it to Redis Pub/Sub. It also caches the most recent trade in Redis.
+4. A Kafka consumer batches events and writes them to the MongoDB `trading_db.trades` collection.
+5. The backend's Redis subscriber receives each Pub/Sub message and broadcasts it to connected browser clients over WebSocket.
+6. The Angular dashboard renders incoming live events. For historical data, it requests a time range from the backend HTTP API, which reads MongoDB.
+
+### Request and event sequence
+
+```mermaid
+sequenceDiagram
+    participant FH as Finnhub
+    participant API as Node.js backend
+    participant K as Kafka
+    participant Consumer as Kafka consumer
+    participant DB as MongoDB
+    participant R as Redis Pub/Sub
+    participant UI as Angular dashboard
+
+    FH->>API: WebSocket trade event
+    API->>K: Produce market-updates event
+    API->>R: Publish live trade and update latest-trade cache
+    R-->>API: Subscriber receives market update
+    API-->>UI: Broadcast trade over WebSocket
+    K-->>Consumer: Deliver market-updates event
+    Consumer->>DB: Batch insert trade records
+    UI->>API: GET /api/history?start=...&end=...
+    API->>DB: Find trades in requested time range
+    DB-->>API: Historical trade records
+    API-->>UI: JSON response
+```
+
+### Component responsibilities
+
+| Component | Responsibility |
+|---|---|
+| Finnhub | Provides the upstream real-time trade feed. Requires `FINNHUB_KEY`. |
+| Node.js backend | Connects to the feed and infrastructure; exposes HTTP and WebSocket servers; publishes, subscribes, and broadcasts trade data. |
+| Kafka | Decouples incoming trade production from database persistence through the `market-updates` topic. |
+| Kafka consumer | Reads events and writes them to MongoDB in batches. |
+| Redis | Provides Pub/Sub for live fan-out and stores the latest BTC trade. |
+| MongoDB | Stores trade history and serves date-range queries through the backend API. |
+| Angular frontend | Displays live updates and chart/history views in the browser. |
+
+### Data flow at a glance
+
+- **Live path:** Finnhub → Backend → Redis Pub/Sub → Backend WebSocket → Dashboard
+- **Persistence path:** Finnhub → Backend → Kafka → Consumer → MongoDB
+- **History path:** Dashboard → `GET /api/history` → Backend → MongoDB → Dashboard
 
 ## Project Structure
 
 ```text
 Trading-Project/
 ├── Backend/
-│   ├── index.js           # Market-data pipeline and WebSocket server
+│   ├── index.js           # Market-data pipeline, HTTP API, and WebSocket server
 │   ├── Dockerfile
 │   ├── package.json
 │   └── package-lock.json
@@ -58,35 +124,28 @@ Trading-Project/
 │   ├── public/
 │   ├── Dockerfile
 │   └── package.json
-├── docker-compose.yml     # Application and infrastructure services
+├── docker-compose.yml     # Frontend, backend, and infrastructure services
 ├── CRYPTO_ENGINE_CHEATSHEET.md
 └── README.md
 ```
 
 ## Prerequisites
 
+- Git
 - Docker Desktop or Docker Engine with Docker Compose
 - A Finnhub API key
-- Git
 
-For native development, you will also need:
+For running the frontend and backend directly on your machine, install Node.js and npm as well.
 
-- Node.js 20 or newer
-- npm
+## Configure Finnhub
 
-## Finnhub API Key
-
-Create an account and copy an API key from:
-
-- https://finnhub.io
-
-The Docker setup expects the key in `Backend/.env`:
+Create an account at [finnhub.io](https://finnhub.io) and get an API key. Create `Backend/.env` in the repository root:
 
 ```env
 FINNHUB_KEY=your_finnhub_api_key
 ```
 
-> **Security:** Never commit a real API key or `.env` file to GitHub.
+Do not commit your real key or `.env` file to GitHub.
 
 ## Clone the Repository
 
@@ -97,131 +156,7 @@ cd Trading-Project
 
 ## Run with Docker Compose
 
-Create the environment file:
-
-```bash
-cat > Backend/.env <<'EOF'
-FINNHUB_KEY=your_finnhub_api_key
-EOF
-```
-
-On Windows PowerShell:
-
-```powershell
-@"
-FINNHUB_KEY=your_finnhub_api_key
-"@ | Set-Content -Encoding ascii Backend/.env
-```
-
-> **Case-sensitive paths:** This repository uses `Backend` and `Frontend`. If needed, update `docker-compose.yml` so build paths and `env_file` use these exact directory names.
-
-Start the complete stack:
-
-```bash
-docker compose up --build
-```
-
-Open:
-
-- Dashboard: http://localhost
-- Backend: http://localhost:3000
-- Redis: localhost:6379
-- Kafka: localhost:9092
-- MongoDB: localhost:27017
-
-Stop the stack:
-
-```bash
-docker compose down
-```
-
-Remove containers and persisted MongoDB data:
-
-```bash
-docker compose down -v
-```
-
-## Run Locally Without Docker
-
-### 1. Start Redis, Kafka, and MongoDB
-
-You need Redis, Kafka, and MongoDB running locally. You can also start only the infrastructure services:
-
-```bash
-docker compose up redis kafka mongodb
-```
-
-Because the backend currently uses container hostnames, local execution may require replacing `kafka`, `redis`, and `mongodb` in `Backend/index.js` with `localhost`.
-
-### 2. Start the Backend
-
-```bash
-cd Backend
-npm install
-node index.js
-```
-
-The backend listens on port `3000`.
-
-### 3. Start the Frontend
-
-Open a second terminal:
-
-```bash
-cd Frontend
-npm install
-npm start
-```
-
-Open http://localhost:4200.
-
-## API
-
-### Health Check
-
-```text
-GET /
-```
-
-Returns the backend status message.
-
-### Trade History
-
-```text
-GET /api/history?start=<ISO-8601>&end=<ISO-8601>
-```
-
-Example:
-
-```text
-http://localhost:3000/api/history?start=2026-11-29T00:00:00Z&end=2026-11-29T23:59:59Z
-```
-
-The endpoint returns up to 5,000 MongoDB trade records within the requested range.
-
-## Development Commands
-
-### Frontend
-
-```bash
-cd Frontend
-npm start          # Development server
-npm run build      # Production build
-npm test           # Unit tests
-```
-
-### Backend
-
-```bash
-cd Backend
-node index.js
-```
-
-## Troubleshooting
-
-### Docker cannot find `./backend` or `./frontend`
-
-Update the Compose build and environment paths to use the repository's capitalized directory names:
+The Compose file references the application folders and `Backend/.env`. Check that its build and environment-file paths match the repository's case-sensitive folder names (`Backend` and `Frontend`). If they are lowercase, change them to the following:
 
 ```yaml
 backend:
@@ -233,45 +168,129 @@ frontend:
   build: ./Frontend
 ```
 
-### Finnhub reports a missing or invalid token
+Once `Backend/.env` is configured and the paths match, build and start the services:
 
-Confirm `Backend/.env` contains a valid key:
-
-```env
-FINNHUB_KEY=your_finnhub_api_key
+```bash
+docker compose up --build
 ```
 
-Then rebuild the backend:
+Open the dashboard at <http://localhost>. The backend listens on port `3000`; supporting services use Redis `6379`, Kafka `9092`, and MongoDB `27017`.
+
+Stop the services:
+
+```bash
+docker compose down
+```
+
+To also delete the persisted MongoDB volume and its data:
+
+```bash
+docker compose down -v
+```
+
+## Run Locally Without Docker
+
+The backend expects Kafka, Redis, and MongoDB to be available. The included Compose file can start those services:
+
+```bash
+docker compose up redis kafka mongodb
+```
+
+For running the backend directly on the host, configure the connection hostnames in `Backend/index.js` for your local services (typically `localhost`). Add `FINNHUB_KEY` to your shell environment or load it from `Backend/.env`.
+
+In one terminal, start the backend:
+
+```bash
+cd Backend
+npm install
+node index.js
+```
+
+In another terminal, start the Angular development server:
+
+```bash
+cd Frontend
+npm install
+npm start
+```
+
+Then visit <http://localhost:4200>.
+
+## HTTP API
+
+### Health response
+
+```http
+GET /
+```
+
+Returns a plain-text backend status message.
+
+### Historical trades
+
+```http
+GET /api/history?start=<ISO-8601>&end=<ISO-8601>
+```
+
+Example:
+
+```text
+http://localhost:3000/api/history?start=2026-11-29T00:00:00Z&end=2026-11-29T23:59:59Z
+```
+
+The endpoint returns up to 5,000 matching records from MongoDB, sorted by timestamp.
+
+## Development Commands
+
+Frontend:
+
+```bash
+cd Frontend
+npm start      # Angular development server
+npm run build  # Production build
+npm test       # Unit tests
+```
+
+Backend:
+
+```bash
+cd Backend
+node index.js
+```
+
+## Troubleshooting
+
+### Docker cannot find an application folder
+
+Docker paths are case-sensitive on many systems. Make sure `docker-compose.yml` uses `./Backend` and `./Frontend`, and points to `./Backend/.env`.
+
+### Finnhub reports a missing or invalid token
+
+Check that `Backend/.env` has a valid `FINNHUB_KEY`, then rebuild the backend:
 
 ```bash
 docker compose up --build backend
 ```
 
-### Kafka health check fails
+### Kafka is not ready
 
-Wait for Kafka to finish initialization, then restart the backend:
+Wait for its health check to pass, then restart the backend:
 
 ```bash
 docker compose restart backend
 ```
 
-### Ports are already in use
+### A port is already in use
 
-Stop the process using the conflicting port or change the host port in `docker-compose.yml`.
+Stop the process using the port or change the host-side port mapping in `docker-compose.yml`.
 
 ## Contributing
 
 1. Fork the repository.
-2. Create a feature branch:
-
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
-
-3. Commit your changes.
-4. Push the branch to your fork.
-5. Open a pull request.
+2. Create a feature branch: `git checkout -b feature/your-feature-name`.
+3. Make and commit your changes.
+4. Push the branch to your fork and open a pull request.
 
 ## License
 
-No license is currently declared in this repository. Please add a license before distributing the project or accepting contributions.
+No license is currently declared in this repository. Add a license before distributing the project or accepting contributions under specific reuse terms.
