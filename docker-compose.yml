@@ -5,9 +5,9 @@ services:
   # YOUR CODE (The Logic)
   # ----------------------------
   backend:
-    build: ./backend
+    build: ./Backend
     env_file:
-      - ./backend/.env
+      - ./Backend/.env
     restart: always
     ports:
       - "3000:3000"
@@ -23,7 +23,7 @@ services:
         condition: service_started
 
   frontend:
-    build: ./frontend
+    build: ./Frontend
     restart: always
     ports:
       - "80:80"
